@@ -4,29 +4,56 @@
 The step body is read from the YAML that will be committed, via yaml.safe_load,
 so the text under test is the text that ships.
 
-Fixture F8 is a real pkgdown 2.2.0 site, built from a probe package that carries
-sentinel strings in CLAUDE.md and PROJECT.md. Every other fixture is synthetic
-and targets one branch.
+Fixture F8 is a real pkgdown site, built from a probe package that carries
+sentinel strings in CLAUDE.md, PROJECT.md and AGENTS.md. Every other fixture is
+synthetic and targets one branch.
+
+Usage: harness2.py [--workflow FILE] [--work DIR] [--real-docs DIR]
+Every default is relative to this file or to the temp directory.
 """
+import argparse
 import json
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import textwrap
 
 import yaml
 
-TEMPLATE = "/home/raw996/niphr/cstemplate/.github/workflows/r-package.yml"
+HERE = os.path.dirname(os.path.abspath(__file__))
+TEMPLATE = os.path.join(HERE, "..", "..", ".github", "workflows", "r-package.yml")
 STEP_NAME = "Keep agent instructions off the published site"
-ROOT = "/tmp/phase6b/fx"
-REAL_DOCS = "/tmp/pkgdownprobe/probepkg/docs"
+ROOT = os.path.join(tempfile.gettempdir(), "loc-gate-strip")
+REAL_DOCS = os.path.join(HERE, "probepkg", "docs")
 SENTINELS = [
     "ZQXWCLAUDESENTINEL",
     "ZQXWCLAUDEHEADINGSENTINEL",
     "ZQXWPROJECTSENTINEL",
     "ZQXWPROJECTHEADINGSENTINEL",
+    "ZQXWAGENTSSENTINEL",
+    "ZQXWAGENTSHEADINGSENTINEL",
 ]
+
+
+def configure(argv=None):
+    """Set TEMPLATE, ROOT and REAL_DOCS from the command line."""
+    global TEMPLATE, ROOT, REAL_DOCS
+    p = argparse.ArgumentParser(description="Run the strip step against fixtures.")
+    p.add_argument("--workflow", default=TEMPLATE,
+                   help="the workflow YAML to test (default: this checkout's)")
+    p.add_argument("--work", default=ROOT,
+                   help="scratch directory for the fixtures (default: under the temp dir)")
+    p.add_argument("--real-docs", default=REAL_DOCS,
+                   help="the rendered probepkg site for F8 (default: probepkg/docs)")
+    a = p.parse_args(argv)
+    TEMPLATE = os.path.abspath(a.workflow)
+    ROOT = os.path.abspath(a.work)
+    REAL_DOCS = os.path.abspath(a.real_docs)
+    if not os.path.isdir(REAL_DOCS):
+        sys.exit("No rendered probepkg site at %s. Build it first, as README.md says."
+                 % REAL_DOCS)
 
 AGENT = "# CLAUDE.md\n\nThis file provides guidance to Claude Code.\n"
 
@@ -42,6 +69,12 @@ SITEMAP_ONE_LINE = """\
 SITEMAP_WITH_PROJECT = SITEMAP_ONE_LINE.replace(
     "<url><loc>https://example.com/pkg/CLAUDE.html</loc></url>",
     "<url><loc>https://example.com/pkg/PROJECT.html</loc></url>\n"
+    "<url><loc>https://example.com/pkg/CLAUDE.html</loc></url>",
+)
+
+SITEMAP_WITH_AGENTS = SITEMAP_ONE_LINE.replace(
+    "<url><loc>https://example.com/pkg/CLAUDE.html</loc></url>",
+    "<url><loc>https://example.com/pkg/AGENTS.html</loc></url>\n"
     "<url><loc>https://example.com/pkg/CLAUDE.html</loc></url>",
 )
 
@@ -94,6 +127,14 @@ SEARCH_TEXT_MENTIONS = json.dumps([
     entry(U + "CLAUDE.html", "CLAUDE.md", "file provides guidance Claude Code"),
 ])
 
+# The index entry names AGENTS.md in its text. Only the AGENTS.html entries go.
+SEARCH_WITH_AGENTS = json.dumps([
+    entry(U + "index.html", "probepkg", "See AGENTS.md for agent guidance."),
+    entry(U + "AGENTS.html", "AGENTS.md", "agent guidance"),
+    entry(U + "AGENTS.html", "Commands", "build commands"),
+    entry(U + "reference/probe_one.html", "probe_one", "Returns one."),
+])
+
 SEARCH_MALFORMED = '[{"path": "https://example.com/pkg/CLAUDE.html", "what": '
 SEARCH_NOT_ARRAY = '{"path": "https://example.com/pkg/CLAUDE.html"}'
 SEARCH_NON_OBJECT_ENTRY = '[1, 2, 3]'
@@ -103,16 +144,17 @@ def build(name, files, sitemap, search):
     d = os.path.join(ROOT, name)
     shutil.rmtree(d, ignore_errors=True)
     os.makedirs(os.path.join(d, "docs"))
+    # newline="\n", so a Windows run writes the LF files that pkgdown writes.
     for rel, content in files.items():
         full = os.path.join(d, "docs", rel)
         os.makedirs(os.path.dirname(full), exist_ok=True)
-        with open(full, "w") as fh:
+        with open(full, "w", newline="\n") as fh:
             fh.write(content)
     if sitemap is not None:
-        with open(os.path.join(d, "docs", "sitemap.xml"), "w") as fh:
+        with open(os.path.join(d, "docs", "sitemap.xml"), "w", newline="\n") as fh:
             fh.write(sitemap)
     if search is not None:
-        with open(os.path.join(d, "docs", "search.json"), "w") as fh:
+        with open(os.path.join(d, "docs", "search.json"), "w", newline="\n") as fh:
             fh.write(search)
     return d
 
@@ -161,8 +203,8 @@ def pc_no_sentinel(d):
 def pc_real_search_kept(d):
     """The real site keeps every non-agent entry and loses every agent one."""
     paths = search_paths(d)
-    agent = [p for p in paths if "/CLAUDE." in p or "/PROJECT." in p]
-    return ("search.json: 7 entries left, 0 agent, was 11",
+    agent = [p for p in paths if "/CLAUDE." in p or "/PROJECT." in p or "/AGENTS." in p]
+    return ("search.json: 7 entries left, 0 agent, was 13",
             len(paths) == 7 and agent == [], {"left": len(paths), "agent": agent})
 
 
@@ -186,6 +228,17 @@ def pc_search_paths(expected):
 def pc_no_search_file(d):
     p = os.path.join(d, "docs", "search.json")
     return ("docs/search.json absent", not os.path.exists(p), os.path.exists(p))
+
+
+def pc_no_sitemap(d):
+    p = os.path.join(d, "docs", "sitemap.xml")
+    return ("docs/sitemap.xml absent", not os.path.exists(p), os.path.exists(p))
+
+
+def pc_quiet(d):
+    """The step wrote nothing to stderr. A grep of a missing file would."""
+    err = open(os.path.join(d, "step.stderr")).read()
+    return ("step wrote nothing to stderr", err == "", repr(err[:120]))
 
 
 def pc_search_untouched_bytes(original):
@@ -232,14 +285,21 @@ FIXTURES = [
      SEARCH_NOT_ARRAY, 1, []),
     ("F15-search-json-non-object-entry", dict(BASE), SITEMAP_ONE_LINE,
      SEARCH_NON_OBJECT_ENTRY, 1, []),
+    ("F16-agents-html-md-sitemap-search",
+     dict(BASE, **{"AGENTS.html": "<html>a</html>", "AGENTS.md": "# AGENTS.md\n"}),
+     SITEMAP_WITH_AGENTS, SEARCH_WITH_AGENTS, 0,
+     [pc_search_paths([U + "index.html", U + "reference/probe_one.html"])]),
+    ("F17-future-extension-agents-txt",
+     dict(BASE, **{"AGENTS.txt": "# AGENTS\n"}), SITEMAP_ONE_LINE, None, 1, []),
+    ("F18-no-sitemap", dict(BASE), None, None, 0, [pc_no_sitemap, pc_quiet]),
 ]
 
-REAL_FIXTURE = ("F8-real-pkgdown-2.2.0-site", 0,
+REAL_FIXTURE = ("F8-real-pkgdown-site", 0,
                 [pc_no_sentinel, pc_real_search_kept])
 
 
-def extract_step(path=TEMPLATE):
-    doc = yaml.safe_load(open(path))
+def extract_step(path=None):
+    doc = yaml.safe_load(open(path or TEMPLATE))
     steps = doc["jobs"]["pkgdown"]["steps"]
     hits = [s for s in steps if s.get("name") == STEP_NAME]
     assert len(hits) == 1, "expected 1 step named %r, found %d" % (STEP_NAME, len(hits))
@@ -247,10 +307,13 @@ def extract_step(path=TEMPLATE):
 
 
 def run(body, d, shell=("bash", "--noprofile", "--norc", "-eo", "pipefail")):
-    with open(os.path.join(d, "step.sh"), "w") as fh:
+    with open(os.path.join(d, "step.sh"), "w", newline="\n") as fh:
         fh.write(body)
-    return subprocess.run(list(shell) + ["step.sh"], cwd=d,
-                          capture_output=True, text=True)
+    p = subprocess.run(list(shell) + ["step.sh"], cwd=d,
+                       capture_output=True, text=True)
+    with open(os.path.join(d, "step.stderr"), "w") as fh:
+        fh.write(p.stderr)
+    return p
 
 
 def one(body, name, d, want, checks, verbose=True):
@@ -299,6 +362,7 @@ def all_fixtures(body, verbose=True):
 
 
 def main():
+    configure()
     body = extract_step()
     print("=" * 74)
     print("STEP BODY UNDER TEST, extracted from")

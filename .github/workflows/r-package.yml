@@ -419,15 +419,21 @@ jobs:
             )
           }
 
+          # Print the lints, then stop with a short message. stop() cuts its
+          # message at getOption("warning.length"), which is 1000 bytes by
+          # default and 8170 at most. A run with 106 lints ended mid-line and
+          # hid the rest.
           over <- found[!key %in% allowlist, , drop = FALSE]
           if (nrow(over) > 0) {
-            stop(
-              "These lints must be fixed:\n",
+            writeLines(c(
+              "These lints must be fixed:",
               paste0(
                 "  ", over$file, ":", over$line, "  ",
-                over$linter, "  ", over$message,
-                collapse = "\n"
-              ),
+                over$linter, "  ", over$message
+              )
+            ))
+            stop(
+              nrow(over), " lints must be fixed. The list is above.",
               "\nFix them, or add <path>:<linter> to lint-allowlist.",
               call. = FALSE
             )
@@ -546,7 +552,7 @@ jobs:
           if [ ! -f docs/CLAUDE.html ]; then
             echo "docs/CLAUDE.html is absent. pkgdown stopped generating it, so this"
             echo "step is no longer doing what it was added for. Check whether the"
-            echo "other four names below are still the right ones."
+            echo "five other file names below are still the right ones."
             exit 1
           fi
           # Only one caller publishes a PROJECT.md, so PROJECT stays optional.
@@ -555,11 +561,16 @@ jobs:
           rm -f docs/CLAUDE.html docs/CLAUDE.md docs/PROJECT.html docs/PROJECT.md \
             docs/AGENTS.html docs/AGENTS.md
 
-          sed -i \
-            -e '\|<url><loc>[^<]*/CLAUDE\.[^<]*</loc></url>|d' \
-            -e '\|<url><loc>[^<]*/PROJECT\.[^<]*</loc></url>|d' \
-            -e '\|<url><loc>[^<]*/AGENTS\.[^<]*</loc></url>|d' \
-            docs/sitemap.xml
+          # pkgdown 2.2.1 writes docs/sitemap.xml even without url:, because
+          # build_sitemap() tests is.null() after paste0(), which drops NULL.
+          # A pkgdown that fixes this writes no sitemap for such a site.
+          if [ -f docs/sitemap.xml ]; then
+            sed -i \
+              -e '\|<url><loc>[^<]*/CLAUDE\.[^<]*</loc></url>|d' \
+              -e '\|<url><loc>[^<]*/PROJECT\.[^<]*</loc></url>|d' \
+              -e '\|<url><loc>[^<]*/AGENTS\.[^<]*</loc></url>|d' \
+              docs/sitemap.xml
+          fi
 
           # Match on the `path` field, never on the text. A page that survives
           # may name CLAUDE.md or AGENTS.md for a good reason, and the cs9
@@ -604,7 +615,9 @@ jobs:
           PY
           )
 
-          if grep -qE 'CLAUDE\.|PROJECT\.|AGENTS\.' docs/sitemap.xml; then
+          # grep exits 2 on a missing file, which `if` reads as no match. The
+          # -f test makes the absent sitemap an explicit pass.
+          if [ -f docs/sitemap.xml ] && grep -qE 'CLAUDE\.|PROJECT\.|AGENTS\.' docs/sitemap.xml; then
             echo "docs/sitemap.xml still lists an agent instructions page:"
             grep -nE 'CLAUDE\.|PROJECT\.|AGENTS\.' docs/sitemap.xml
             exit 1

@@ -3,6 +3,10 @@
 
 A mutation that changes no fixture verdict pins nothing, and is reported as
 UNPROVEN rather than quietly dropped.
+
+Usage: mutations2.py [--workflow FILE] [--work DIR] [--real-docs DIR]
+The arguments are those of harness2.py, which this script loads from its own
+directory.
 """
 import importlib.util
 import io
@@ -11,21 +15,27 @@ import shutil
 import sys
 import contextlib
 
-spec = importlib.util.spec_from_file_location("h2", "/tmp/phase6b/harness2.py")
+spec = importlib.util.spec_from_file_location(
+    "h2", os.path.join(os.path.dirname(os.path.abspath(__file__)), "harness2.py"))
 h = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(h)
+h.configure()
 
 BODY = h.extract_step()
 
-RM_LINE = "rm -f docs/CLAUDE.html docs/CLAUDE.md docs/PROJECT.html docs/PROJECT.md\n"
-TEST_LINE = 'if [ ! -f docs/CLAUDE.html ]; then\n  echo "docs/CLAUDE.html is absent. pkgdown stopped generating it, so this"\n  echo "step is no longer doing what it was added for. Check whether the"\n  echo "other four names below are still the right ones."\n  exit 1\nfi\n'
+RM_LINE = ("rm -f docs/CLAUDE.html docs/CLAUDE.md docs/PROJECT.html docs/PROJECT.md \\\n"
+           "  docs/AGENTS.html docs/AGENTS.md\n")
+TEST_LINE = 'if [ ! -f docs/CLAUDE.html ]; then\n  echo "docs/CLAUDE.html is absent. pkgdown stopped generating it, so this"\n  echo "step is no longer doing what it was added for. Check whether the"\n  echo "five other file names below are still the right ones."\n  exit 1\nfi\n'
+SITEMAP_GUARD = "if [ -f docs/sitemap.xml ]; then\n  sed -i \\\n"
+SITEMAP_SED_AGENTS = "    -e '\\|<url><loc>[^<]*/AGENTS\\.[^<]*</loc></url>|d' \\\n"
 SITEMAP_ASSERT = """\
-if grep -qE 'CLAUDE\\.|PROJECT\\.' docs/sitemap.xml; then
+if [ -f docs/sitemap.xml ] && grep -qE 'CLAUDE\\.|PROJECT\\.|AGENTS\\.' docs/sitemap.xml; then
   echo "docs/sitemap.xml still lists an agent instructions page:"
-  grep -nE 'CLAUDE\\.|PROJECT\\.' docs/sitemap.xml
+  grep -nE 'CLAUDE\\.|PROJECT\\.|AGENTS\\.' docs/sitemap.xml
   exit 1
 fi
 """
+ASSERT_GUARD = "if [ -f docs/sitemap.xml ] && grep -qE"
 SEARCH_ASSERT = """\
 if [ -n "$agent_indexed" ]; then
   echo "docs/search.json still indexes an agent instructions page:"
@@ -35,7 +45,7 @@ fi
 """
 FIND_BLOCK = """\
 # This assertion catches any further extension that pkgdown emits.
-left=$(find docs \\( -name 'CLAUDE.*' -o -name 'PROJECT.*' \\) -print)
+left=$(find docs \\( -name 'CLAUDE.*' -o -name 'PROJECT.*' -o -name 'AGENTS.*' \\) -print)
 if [ -n "$left" ]; then
   echo "These agent instruction files survive under docs/:"
   echo "$left"
@@ -48,14 +58,19 @@ PY_PREDICATE = (
     '    return bool(AGENT.match(url.rsplit("/", 1)[-1]))\n'
 )
 PY_EXISTS = "if os.path.exists(P):\n"
+PY_REGEX = 'AGENT = re.compile(r"^(CLAUDE|PROJECT|AGENTS)\\.")\n'
 PY_CLOSE = "\nPY\n)\n"
 
 PY_START = "agent_indexed=$(python3 - <<'PY'\n"
 
 for name, frag in [("RM_LINE", RM_LINE), ("TEST_LINE", TEST_LINE),
-                   ("SITEMAP_ASSERT", SITEMAP_ASSERT), ("SEARCH_ASSERT", SEARCH_ASSERT),
+                   ("SITEMAP_GUARD", SITEMAP_GUARD),
+                   ("SITEMAP_SED_AGENTS", SITEMAP_SED_AGENTS),
+                   ("SITEMAP_ASSERT", SITEMAP_ASSERT), ("ASSERT_GUARD", ASSERT_GUARD),
+                   ("SEARCH_ASSERT", SEARCH_ASSERT),
                    ("FIND_BLOCK", FIND_BLOCK), ("PY_WRITE", PY_WRITE),
                    ("PY_PREDICATE", PY_PREDICATE), ("PY_EXISTS", PY_EXISTS),
+                   ("PY_REGEX", PY_REGEX),
                    ("PY_CLOSE", PY_CLOSE), ("PY_START", PY_START)]:
     assert frag in BODY, "%s not found in the shipped step body" % name
 
@@ -65,14 +80,14 @@ PY_WHOLE = BODY[i0:i1]
 
 MUTATIONS = [
     ("M1  remove docs/CLAUDE.md from the rm line",
-     BODY.replace(RM_LINE, "rm -f docs/CLAUDE.html docs/PROJECT.html docs/PROJECT.md\n")),
+     BODY.replace(RM_LINE, RM_LINE.replace(" docs/CLAUDE.md", ""))),
     ("M2  remove docs/PROJECT.md from the rm line",
-     BODY.replace(RM_LINE, "rm -f docs/CLAUDE.html docs/CLAUDE.md docs/PROJECT.html\n")),
+     BODY.replace(RM_LINE, RM_LINE.replace(" docs/PROJECT.md", ""))),
     ("M3  remove the `test -f docs/CLAUDE.html` canary",
      BODY.replace(TEST_LINE, "")),
     ("M4  sitemap assertion written as a bare `! grep`, mid-script",
      BODY.replace(SITEMAP_ASSERT,
-                  "! grep -qE 'CLAUDE\\.|PROJECT\\.' docs/sitemap.xml\n")),
+                  "! grep -qE 'CLAUDE\\.|PROJECT\\.|AGENTS\\.' docs/sitemap.xml\n")),
     ("M5  remove the final find assertion",
      BODY.replace(FIND_BLOCK, "")),
     ("M6  purge computes the kept list but never writes it",
@@ -86,6 +101,20 @@ MUTATIONS = [
      BODY.replace(PY_CLOSE, "\nPY\n) || true\n")),
     ("M10 remove the search.json block AND its assertion",
      BODY.replace(PY_WHOLE, "").replace(SEARCH_ASSERT, "")),
+    ("M11 remove docs/AGENTS.html from the rm line",
+     BODY.replace(RM_LINE, RM_LINE.replace(" docs/AGENTS.html", ""))),
+    ("M12 remove docs/AGENTS.md from the rm line",
+     BODY.replace(RM_LINE, RM_LINE.replace(" docs/AGENTS.md", ""))),
+    ("M13 remove the AGENTS address from the sitemap sed",
+     BODY.replace(SITEMAP_SED_AGENTS, "")),
+    ("M14 remove AGENTS from the search.json predicate",
+     BODY.replace(PY_REGEX, PY_REGEX.replace("|AGENTS", ""))),
+    ("M15 remove AGENTS from the final find assertion",
+     BODY.replace(FIND_BLOCK, FIND_BLOCK.replace(" -o -name 'AGENTS.*'", ""))),
+    ("M16 run the sitemap sed when docs/sitemap.xml is absent",
+     BODY.replace(SITEMAP_GUARD, SITEMAP_GUARD.replace("[ -f docs/sitemap.xml ]", "true"))),
+    ("M17 grep the sitemap when docs/sitemap.xml is absent",
+     BODY.replace(ASSERT_GUARD, "if grep -qE")),
 ]
 
 

@@ -10,8 +10,8 @@ shipped text rather than a copy that can drift.
 
 | File | Covers |
 |---|---|
-| `harness2.py` | 15 fixtures for the step that keeps agent instructions off the site |
-| `mutations2.py` | 10 mutations of that step, each red in at least one fixture |
+| `harness2.py` | 18 fixtures for the step that keeps agent instructions off the site |
+| `mutations2.py` | 17 mutations of that step, each red in at least one fixture |
 | `harness_loc.py` | 36 fixtures for the code-line gate |
 | `mutations_loc.py` | 13 mutations of the gate |
 | `casefold.R` | 4 checks that the selection does not depend on filesystem case folding |
@@ -75,6 +75,9 @@ Rscript  dev/loc-gate/sortcheck.R
 Rscript  dev/loc-gate/measure_loc.R
 ```
 
+`harness2.py` and `mutations2.py` take `--workflow`, `--work` and `--real-docs`. The defaults are
+the workflow of this checkout, a folder in the system temp directory, and `probepkg/docs`.
+
 `casefold.R` and `sortcheck.R` exit non-zero on a failed check, so they run in a script.
 `measure_loc.R` reports and always exits zero: two rows read `FAIL`, because `cstemplate` and
 `rwtemplate` carry no `R/` directory. Neither calls the workflow.
@@ -84,10 +87,11 @@ callers are re-pinned, or the check passes against the version it was written fo
 
 ## Why each step is shaped the way it is
 
-**Five files carry the agent instructions, not one.** `CLAUDE.html`, `PROJECT.html`, `CLAUDE.md`,
-`PROJECT.md` and `search.json`. Established by rendering `probepkg` with sentinel tokens and
-grepping the whole site. `docs/CLAUDE.md` is not a copy of the root file: `build_llm_docs()` globs
-`*.html` recursively and converts each to a `.md` sibling with pandoc.
+**Seven files carry the agent instructions, not one.** `CLAUDE.html`, `PROJECT.html`,
+`AGENTS.html`, their three `.md` siblings, and `search.json`. Established by rendering `probepkg`
+with sentinel tokens and grepping the whole site, last with pkgdown 2.2.1 on 2026-10-22.
+`docs/CLAUDE.md` is not a copy of the root file: `build_llm_docs()` globs `*.html` recursively
+and converts each to a `.md` sibling with pandoc.
 
 **`search.json` is filtered on the `path` field, never on the text.** A surviving page may
 legitimately mention `CLAUDE.md`, and `cs9`'s changelog does, three times. A text filter deletes
