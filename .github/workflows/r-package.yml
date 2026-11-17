@@ -29,6 +29,15 @@ on:
           at least one lint, so an entry cannot outlive its reason.
         type: string
         default: ""
+      undesirable-functions:
+        description: >
+          Functions this package MUST NOT call, in addition to the shared list,
+          one per line. Write each one as <function>: <what to use instead>,
+          for example collect: use csdb::collect_and_sort_by_pk(). A name
+          that is already in the shared list is an error, so a package cannot
+          weaken a shared rule.
+        type: string
+        default: ""
       lintr-version:
         description: >
           The exact lintr version the gate installs. A lintr release changes
@@ -298,6 +307,7 @@ jobs:
         env:
           MAX_CYCLOCOMP: ${{ inputs.max-cyclocomp }}
           LINT_ALLOWLIST: ${{ inputs.lint-allowlist }}
+          UNDESIRABLE_FUNCTIONS: ${{ inputs.undesirable-functions }}
         shell: Rscript {0}
         run: |
           .libPaths(c(Sys.getenv("GATE_LIB"), .libPaths()))
@@ -324,6 +334,38 @@ jobs:
             )
           }
 
+          undesirable <- c(
+            sapply = "use vapply(), which pins the return type",
+            setwd = "use the paths org::project gives you",
+            attach = "never; it hides where a name came from",
+            saveRDS = "use qs2::qs_save()",
+            readRDS = "use qs2::qs_read()"
+          )
+          extra <- trimws(strsplit(Sys.getenv("UNDESIRABLE_FUNCTIONS"), "\n")[[1]])
+          extra <- extra[nzchar(extra)]
+          if (length(extra) > 0) {
+            ok <- grepl("^[A-Za-z.][A-Za-z0-9._]*:\\s*\\S", extra)
+            if (!all(ok)) {
+              stop(
+                "undesirable-functions entries must read <function>: <what to use instead>. ",
+                "These do not:\n", paste(extra[!ok], collapse = "\n"),
+                call. = FALSE
+              )
+            }
+            fn <- sub(":.*$", "", extra)
+            msg <- trimws(sub("^[^:]*:", "", extra))
+            clash <- fn[fn %in% names(undesirable) | duplicated(fn)]
+            if (length(clash) > 0) {
+              stop(
+                "undesirable-functions names a function twice or one the shared list already bans: ",
+                paste(unique(clash), collapse = ", "),
+                call. = FALSE
+              )
+            }
+            undesirable <- c(undesirable, stats::setNames(msg, fn))
+          }
+          cat("Banned functions:", paste(names(undesirable), collapse = ", "), "\n")
+
           # An explicit list, never lintr::default_linters. A lintr release
           # adds new default linters, so a defaults-based gate turns red on a
           # package that did not change. That is why r-version is pinned too.
@@ -337,15 +379,10 @@ jobs:
             # and most of the fleet is not, so this linter is what makes them
             # agree.
             return_linter = lintr::return_linter(return_style = "explicit"),
-            # The house rules that no other tool checks.
+            # The house rules that no other tool checks, plus the functions
+            # this package bans through undesirable-functions.
             undesirable_function_linter = lintr::undesirable_function_linter(
-              fun = c(
-                sapply = "use vapply(), which pins the return type",
-                setwd = "use the paths org::project gives you",
-                attach = "never; it hides where a name came from",
-                saveRDS = "use qs2::qs_save()",
-                readRDS = "use qs2::qs_read()"
-              )
+              fun = undesirable
             )
           )
 
