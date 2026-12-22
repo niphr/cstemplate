@@ -25,6 +25,7 @@ SIBLING, EXPORT, DATASET, GONE = "cstime", "date_to_isoyear_c", "dates_by_isoyea
 CASES = [
     (DOCS, "own export", "`csdemo::f()`", "", "f", None),
     (DOCS, "a name that ends a sentence", "Use csdemo::f.", "", "f", None),
+    (DOCS, "a prefix without a name", "Each call has the prefix csdemo::.", "", "f", None),
     (DOCS, "own dataset", "`csdemo::shapes`", "", "f", None),
     (DOCS, "sibling export", f"`{SIBLING}::{EXPORT}()`", "", "f", None),
     (DOCS, "sibling dataset", f"`{SIBLING}::{DATASET or EXPORT}`", "", "f", None),

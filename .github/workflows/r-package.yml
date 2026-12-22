@@ -637,7 +637,7 @@ jobs:
           pattern <- paste0(
             "(?<![A-Za-z0-9._])(",
             paste(union(names(family), own), collapse = "|"),
-            ")::([A-Za-z.][A-Za-z0-9._]*)"
+            ")::(\\.?[A-Za-z][A-Za-z0-9._]*)"
           )
           refs <- do.call(rbind, lapply(files, function(f) {
             text <- readLines(f, warn = FALSE)
