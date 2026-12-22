@@ -454,7 +454,17 @@ jobs:
             # this package bans through undesirable-functions.
             undesirable_function_linter = lintr::undesirable_function_linter(
               fun = undesirable
-            )
+            ),
+            # Code that never runs, such as a line after return().
+            unreachable_code_linter = lintr::unreachable_code_linter(),
+            # Mistakes that run without an error and give a wrong answer. No
+            # package had one when they were added.
+            equals_na_linter = lintr::equals_na_linter(),
+            duplicate_argument_linter = lintr::duplicate_argument_linter(),
+            sprintf_linter = lintr::sprintf_linter(),
+            class_equals_linter = lintr::class_equals_linter(),
+            length_test_linter = lintr::length_test_linter(),
+            list_comparison_linter = lintr::list_comparison_linter()
           )
 
           # parse_settings = FALSE, so a .lintr file inside a package cannot
@@ -552,6 +562,101 @@ jobs:
             " linters. No findings.\n",
             sep = ""
           )
+
+      # A renamed or deleted function stays in the prose, in commented code and
+      # in code templates inside strings, where no linter looks. NEWS.md is
+      # not read, because it names old functions on purpose.
+      - name: Check the functions that the documentation names
+        if: ${{ !cancelled() }}
+        env:
+          GIT_TERMINAL_PROMPT: "0"
+        shell: Rscript {0}
+        run: |
+          family <- c(
+            "cs9", "cs9example", "csalert", "csdata", "csdb", "csdocs",
+            "csmaps", "csstyle", "cstidy", "cstime", "csutil"
+          )
+          own <- read.dcf("DESCRIPTION", "Package")[[1]]
+          files <- c(
+            list.files(".", "^(README|index)\\.md$"),
+            list.files("vignettes", "\\.Rmd$", recursive = TRUE, full.names = TRUE),
+            readLines(Sys.getenv("CODE_FILES"))
+          )
+
+          pattern <- "(?<![A-Za-z0-9._])(cs[a-z0-9]+)::([A-Za-z.][A-Za-z0-9._]*)"
+          refs <- do.call(rbind, lapply(files, function(f) {
+            text <- readLines(f, warn = FALSE)
+            hits <- regmatches(text, gregexpr(pattern, text, perl = TRUE))
+            # A full stop after the name ends the sentence.
+            ref <- sub("\\.+$", "", unlist(hits))
+            data.frame(
+              file = rep(f, length(ref)),
+              line = rep(seq_along(hits), lengths(hits)),
+              package = sub("::.*", "", ref),
+              name = sub(".*::", "", ref)
+            )
+          }))
+          refs <- refs[refs$package %in% union(family, own), , drop = FALSE]
+
+          # Every name that package::name can reach: the exports, and the
+          # datasets, one file in data/ for each. A sibling comes from its main
+          # branch, without the content of the large data files.
+          public_names <- function(package) {
+            dir <- "."
+            if (package != own) {
+              dir <- file.path(tempfile("family_"), package)
+              dir.create(dirname(dir))
+              status <- system2("git", c(
+                "clone", "--quiet", "--depth", "1", "--filter=blob:none",
+                "--sparse", paste0("https://github.com/niphr/", package), dir
+              ))
+              if (status != 0) {
+                stop("Could not read niphr/", package, " from GitHub.", call. = FALSE)
+              }
+              data <- system2(
+                "git",
+                c("-C", dir, "ls-tree", "--name-only", "HEAD", "data/"),
+                stdout = TRUE
+              )
+            } else {
+              data <- list.files("data")
+            }
+            path <- normalizePath(dir)
+            ns <- parseNamespaceFile(basename(path), dirname(path))
+            c(ns$exports, sub("\\.[A-Za-z]+$", "", basename(data)))
+          }
+          known <- lapply(
+            stats::setNames(nm = unique(refs$package)),
+            public_names
+          )
+          bad <- !mapply(function(p, n) n %in% known[[p]], refs$package, refs$name)
+          if (any(bad)) {
+            bad <- refs[bad, , drop = FALSE]
+            writeLines(c(
+              "These functions do not exist, or are not exported:",
+              paste0("  ", bad$file, ":", bad$line, "  ", bad$package, "::", bad$name)
+            ))
+            stop(nrow(bad), " references must be fixed. The list is above.", call. = FALSE)
+          }
+          cat("Checked ", nrow(refs), " references in ", length(files), " files.\n", sep = "")
+
+      # The pkgdown job runs last, after R CMD check. A help page that is
+      # missing from the reference index in _pkgdown.yml then failed the run
+      # only after everything else had passed. This check builds no page. It
+      # has its own library, so it cannot change the versions of the gate.
+      - name: Check the pkgdown configuration
+        if: ${{ !cancelled() }}
+        shell: Rscript {0}
+        run: |
+          gate_lib <- Sys.getenv("GATE_LIB")
+          lib <- paste0(gate_lib, "-pkgdown")
+          dir.create(lib, recursive = TRUE, showWarnings = FALSE)
+          website <- read.dcf("DESCRIPTION", "Config/Needs/website")[[1]]
+          website <- if (is.na(website)) NULL else trimws(strsplit(website, ",")[[1]])
+          .libPaths(c(gate_lib, .libPaths()))
+          pak::pak(c("any::pkgdown", website), lib = lib, ask = FALSE)
+          .libPaths(c(lib, .libPaths()))
+          pkgdown::check_pkgdown(".")
 
   R-CMD-check:
     needs: static-checks
