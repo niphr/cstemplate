@@ -18,7 +18,7 @@ on:
       max-cyclocomp:
         description: >
           The maximum cyclomatic complexity one function may hold. 15 is
-          lintr's own default.
+          lintr's own default. An R6 class is scored one method at a time.
         type: number
         default: 15
       lint-allowlist:
@@ -366,11 +366,82 @@ jobs:
           }
           cat("Banned functions:", paste(names(undesirable), collapse = ", "), "\n")
 
+          # lintr::cyclocomp_linter() scores each top-level expression, so it
+          # adds up every method of an R6Class() call. This one scores each
+          # method on its own, and then what is left of the class. Every other
+          # expression goes to lintr unchanged. The name stays cyclocomp_linter,
+          # so lint-allowlist entries keep their form.
+          r6_cyclocomp_linter <- function(limit) {
+            lintr_linter <- lintr::cyclocomp_linter(limit)
+            is_call_to <- function(x, name) {
+              is.call(x) && any(vapply(
+                list(as.name(name), call("::", as.name("R6"), as.name(name))),
+                identical,
+                logical(1),
+                x[[1]]
+              ))
+            }
+            lintr::Linter(linter_level = "expression", function(source_expression) {
+              text <- source_expression$content
+              e <- tryCatch(
+                parse(text = text, keep.source = TRUE)[[1]],
+                error = function(e) NULL
+              )
+              path <- integer()
+              if (is.call(e) && (identical(e[[1]], as.name("<-")) || identical(e[[1]], as.name("=")))) {
+                path <- 3L
+              }
+              r6 <- if (length(path)) e[[path]] else e
+              if (!is_call_to(r6, "R6Class")) {
+                return(lintr_linter(source_expression))
+              }
+
+              lint_if_over <- function(x, what, line) {
+                score <- cyclocomp::cyclocomp(x)
+                if (score <= limit) {
+                  return(NULL)
+                }
+                line <- line + source_expression$line - 1L
+                list(lintr::Lint(
+                  filename = source_expression$filename,
+                  line_number = line,
+                  type = "style",
+                  message = paste0(
+                    "Reduce the cyclomatic complexity of ", what, " from ",
+                    score, " to at most ", limit, "."
+                  ),
+                  line = source_expression$lines[[as.character(line)]]
+                ))
+              }
+
+              lints <- list()
+              for (section in intersect(c("public", "private", "active"), names(r6))) {
+                members <- r6[[section]]
+                if (!is_call_to(members, "list")) {
+                  next
+                }
+                for (i in seq_along(members)[-1]) {
+                  if (is_call_to(members[[i]], "function")) {
+                    method <- members[[i]]
+                    lints <- c(lints, lint_if_over(
+                      method,
+                      paste0("method ", names(members)[i], "()"),
+                      as.integer(method[[4]])[1]
+                    ))
+                    members[[i]] <- 0
+                  }
+                }
+                r6[[section]] <- members
+              }
+              c(lints, lint_if_over(r6, "the R6Class() call outside its methods", 1L))
+            })
+          }
+
           # An explicit list, never lintr::default_linters. A lintr release
           # adds new default linters, so a defaults-based gate turns red on a
           # package that did not change. That is why r-version is pinned too.
           linters <- list(
-            cyclocomp_linter = lintr::cyclocomp_linter(max_cyclocomp),
+            cyclocomp_linter = r6_cyclocomp_linter(max_cyclocomp),
             seq_linter = lintr::seq_linter(),
             vector_logic_linter = lintr::vector_logic_linter(),
             T_and_F_symbol_linter = lintr::T_and_F_symbol_linter(),
