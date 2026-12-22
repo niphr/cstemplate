@@ -3,7 +3,7 @@ names, and the pkgdown configuration.
 
 Usage: python3 check_docs.py
 It extracts the first step from the YAML and runs it on a small package. It
-clones niphr/cstime from GitHub. For the second step it runs
+clones the package SIBLING from GitHub. For the second step it runs
 pkgdown::check_pkgdown(), the last line of that step, with the installed
 pkgdown. Exit status 1 means that a case failed.
 """
@@ -17,18 +17,21 @@ DOCS = body["Check the functions that the documentation names"]
 SITE = body["Check the pkgdown configuration"].strip().split("\n")[-1]
 assert SITE == 'pkgdown::check_pkgdown(".")'
 
+# A package of the family, an export, a dataset (or None) and a deleted function.
+SIBLING, EXPORT, DATASET, GONE = "cstime", "date_to_isoyear_c", "dates_by_isoyearweek", "isoyear_n"
+
 # step, name, README line, code, topics in the reference index, text that the
 # output MUST hold (None: the step MUST pass)
 CASES = [
     (DOCS, "own export", "`csdemo::f()`", "", "f", None),
     (DOCS, "a name that ends a sentence", "Use csdemo::f.", "", "f", None),
     (DOCS, "own dataset", "`csdemo::shapes`", "", "f", None),
-    (DOCS, "sibling export", "`cstime::date_to_isoyear_c()`", "", "f", None),
-    (DOCS, "sibling dataset", "`cstime::dates_by_isoyearweek`", "", "f", None),
+    (DOCS, "sibling export", f"`{SIBLING}::{EXPORT}()`", "", "f", None),
+    (DOCS, "sibling dataset", f"`{SIBLING}::{DATASET or EXPORT}`", "", "f", None),
     (DOCS, "another package", "`csv::read()`", "", "f", None),
     (DOCS, "an internal function with :::", "`csdemo:::hidden()`", "", "f", None),
     (DOCS, "deleted own function", "`csdemo::gone()`", "", "f", "README.md:1  csdemo::gone"),
-    (DOCS, "deleted sibling function", "`cstime::isoyear_n()`", "", "f", "cstime::isoyear_n"),
+    (DOCS, "deleted sibling function", f"`{SIBLING}::{GONE}()`", "", "f", f"{SIBLING}::{GONE}"),
     (DOCS, "in a comment", "", "# csdemo::gone()\n", "f", "R/a.R:1  csdemo::gone"),
     (DOCS, "in a string", "", 'g <- "\ncsdemo::gone()"\n', "f", "R/a.R:2  csdemo::gone"),
     (SITE, "complete index", "", "", "f", None),

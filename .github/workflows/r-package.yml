@@ -437,6 +437,44 @@ jobs:
             })
           }
 
+          # lintr::unreachable_code_linter() also reports stop() or return() as an
+          # argument, such as the last arm of switch(), which does run. This one
+          # reports only a line of a { } block that follows return(), stop(),
+          # break or next in that block.
+          unreachable_linter <- lintr::Linter(
+            linter_level = "expression",
+            function(source_expression) {
+              nodes <- xml2::xml_find_all(
+                source_expression$xml_parsed_content,
+                paste0(
+                  "//OP-LEFT-BRACE/following-sibling::expr[",
+                  "expr[1]/SYMBOL_FUNCTION_CALL[text() = 'return' or text() = 'stop']",
+                  " or BREAK or NEXT]",
+                  "/following-sibling::*[not(self::COMMENT or self::OP-SEMICOLON",
+                  " or self::OP-RIGHT-BRACE)][1]"
+                )
+              )
+              lintr::xml_nodes_to_lints(
+                nodes,
+                source_expression = source_expression,
+                lint_message = "This code never runs. Remove it."
+              )
+            }
+          )
+
+          # lintr::commented_code_linter() also reports a formula, a file name or
+          # one line of advice. A dead block is long, so only a run of comment
+          # lines with 5 or more reported lines counts.
+          keep_comment_blocks <- function(l, f) {
+            is_comment <- grepl("^\\s*#", readLines(f, warn = FALSE))
+            block <- cumsum(!is_comment)
+            hit <- vapply(l, function(x) x$linter == "commented_code_linter", logical(1))
+            of <- block[vapply(l, function(x) x$line_number, integer(1))]
+            count <- table(of[hit])
+            first <- hit & !duplicated(ifelse(hit, of, -seq_along(of)))
+            l[!hit | (first & of %in% as.integer(names(count)[count >= 5]))]
+          }
+
           # An explicit list, never lintr::default_linters. A lintr release
           # adds new default linters, so a defaults-based gate turns red on a
           # package that did not change. That is why r-version is pinned too.
@@ -456,7 +494,9 @@ jobs:
               fun = undesirable
             ),
             # Code that never runs, such as a line after return().
-            unreachable_code_linter = lintr::unreachable_code_linter(),
+            unreachable_linter = unreachable_linter,
+            # A block of code in comments. Git keeps the old version.
+            commented_code_linter = lintr::commented_code_linter(),
             # Mistakes that run without an error and give a wrong answer. No
             # package had one when they were added.
             equals_na_linter = lintr::equals_na_linter(),
@@ -472,6 +512,7 @@ jobs:
           # this step checks for staleness.
           found <- do.call(rbind, lapply(files, function(f) {
             l <- lintr::lint(f, linters = linters, parse_settings = FALSE)
+            l <- keep_comment_blocks(l, f)
             if (length(l) == 0) {
               return(NULL)
             }
@@ -572,9 +613,19 @@ jobs:
           GIT_TERMINAL_PROMPT: "0"
         shell: Rscript {0}
         run: |
+          # package = its GitHub repository
           family <- c(
-            "cs9", "cs9example", "csalert", "csdata", "csdb", "csdocs",
-            "csmaps", "csstyle", "cstidy", "cstime", "csutil"
+            cs9 = "niphr/cs9",
+            cs9example = "niphr/cs9example",
+            csalert = "niphr/csalert",
+            csdata = "niphr/csdata",
+            csdb = "niphr/csdb",
+            csdocs = "niphr/csdocs",
+            csmaps = "niphr/csmaps",
+            csstyle = "niphr/csstyle",
+            cstidy = "niphr/cstidy",
+            cstime = "niphr/cstime",
+            csutil = "niphr/csutil"
           )
           own <- read.dcf("DESCRIPTION", "Package")[[1]]
           files <- c(
@@ -583,7 +634,11 @@ jobs:
             readLines(Sys.getenv("CODE_FILES"))
           )
 
-          pattern <- "(?<![A-Za-z0-9._])(cs[a-z0-9]+)::([A-Za-z.][A-Za-z0-9._]*)"
+          pattern <- paste0(
+            "(?<![A-Za-z0-9._])(",
+            paste(union(names(family), own), collapse = "|"),
+            ")::([A-Za-z.][A-Za-z0-9._]*)"
+          )
           refs <- do.call(rbind, lapply(files, function(f) {
             text <- readLines(f, warn = FALSE)
             hits <- regmatches(text, gregexpr(pattern, text, perl = TRUE))
@@ -596,7 +651,6 @@ jobs:
               name = sub(".*::", "", ref)
             )
           }))
-          refs <- refs[refs$package %in% union(family, own), , drop = FALSE]
 
           # Every name that package::name can reach: the exports, and the
           # datasets, one file in data/ for each. A sibling comes from its main
@@ -608,10 +662,10 @@ jobs:
               dir.create(dirname(dir))
               status <- system2("git", c(
                 "clone", "--quiet", "--depth", "1", "--filter=blob:none",
-                "--sparse", paste0("https://github.com/niphr/", package), dir
+                "--sparse", paste0("https://github.com/", family[[package]]), dir
               ))
               if (status != 0) {
-                stop("Could not read niphr/", package, " from GitHub.", call. = FALSE)
+                stop("Could not read ", family[[package]], " from GitHub.", call. = FALSE)
               }
               data <- system2(
                 "git",

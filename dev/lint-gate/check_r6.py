@@ -1,4 +1,5 @@
-"""Tests for the complexity check of the lint step in r-package.yml.
+"""Tests for the lint step in r-package.yml: the complexity check, code that
+never runs, and code in comments.
 
 Usage: python3 check_r6.py [path to r-package.yml]
 It extracts the step from the YAML and runs it on small files. It needs lintr
@@ -42,6 +43,15 @@ CASES = [
     ("section that is not a list", cls(tail=",\n  private = c(list(big = " + fn(15) + "))"), "outside its methods"),
     ("$set() method over", 'A$set("public", "big", ' + fn(15) + ")\n", "from 16"),
     ("ordinary function over", "f <- " + fn(15) + "\n", "from 16"),
+    ("code after return()", "f <- function() {\n  return(1)\n  g()\n}\n", "R/a.R:3 "),
+    ("code after stop()", "f <- function() {\n  stop('x', call. = FALSE)\n  return(1)\n}\n", "R/a.R:3 "),
+    ("code after break", "f <- function() {\n  for (i in 1) {\n    break\n    g()\n  }\n  return(1)\n}\n", "R/a.R:4 "),
+    ("stop() as the last arm of switch()",
+     "f <- function(x) {\n  return(switch(\n    x,\n    a = 1,\n    stop('x', call. = FALSE)\n  ))\n}\n", None),
+    ("comment after return()", "f <- function() {\n  return(1) # one\n  # the end\n}\n", None),
+    ("5 lines of code in comments", "# x <- 1\n" * 5 + "y <- 1\n", "commented_code_linter"),
+    ("4 lines of code in comments", "# x <- 1\n" * 4 + "y <- 1\n", None),
+    ("code in comments, in two blocks", "# x <- 1\n" * 3 + "y <- 1\n" + "# x <- 1\n" * 3 + "z <- 1\n", None),
     ("ordinary function at the limit", "f <- " + fn(14) + "\n", None),
 ]
 
