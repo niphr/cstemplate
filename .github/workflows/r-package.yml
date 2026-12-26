@@ -15,6 +15,16 @@ on:
           R/unix/ or R/windows/.
         type: string
         default: ""
+      word-limits:
+        description: >
+          Word limits for text files that are not articles, such as document
+          templates, one per line. Write each one as <path>: <words>, for
+          example inst/templates/report.md: 900. Every entry MUST name an
+          existing file, once. An entry for an article is an error, because
+          the limits of an article are fixed: 2500 words, and 30 words in a
+          table cell.
+        type: string
+        default: ""
       max-cyclocomp:
         description: >
           The maximum cyclomatic complexity one function may hold. 15 is
@@ -97,6 +107,14 @@ jobs:
           r-version: '4.6.1'
           use-public-rspm: true
 
+      # The word check reads each article with pandoc. The version is pinned, so
+      # that a new pandoc cannot change a count. It is the version that Ubuntu
+      # 26.04 gives the other jobs. This step stands before the checks, because
+      # a check that fails skips it.
+      - uses: r-lib/actions/setup-pandoc@v2
+        with:
+          pandoc-version: '3.7.0.2'
+
       # org is pinned by full commit SHA. lintr and cyclocomp are pinned by
       # version, and the versions are asserted below. A branch reference or a
       # floating version would let one upstream release change every caller's
@@ -122,7 +140,7 @@ jobs:
           .libPaths(c(lib, .libPaths()))
           pak::pak(
             c(
-              "raubreywhite/org@33f76369f6eceb9fcb1eb7734500e52450e27384",
+              "raubreywhite/org@bd30ce673ae3edebdbe339a901c2160013b95093",
               "lintr",
               "cyclocomp"
             ),
@@ -299,6 +317,96 @@ jobs:
             ". The maximum is ", max(counts), ".\n",
             sep = ""
           )
+
+      # org::words_per_file() is the single implementation of the count. Do not
+      # reimplement it here. The limits of an article are the same for every
+      # package, so they are constants and no input changes them. This step is
+      # the same text in pptemplate, cstemplate and rwtemplate.
+      - name: Check the words in every article
+        if: ${{ !cancelled() }}
+        env:
+          WORD_LIMITS: ${{ inputs.word-limits }}
+        shell: Rscript {0}
+        run: |
+          .libPaths(c(Sys.getenv("GATE_LIB"), .libPaths()))
+          max_words <- 2500
+          max_cell_words <- 30
+          # Print 100000, not 1e+05.
+          options(scipen = 100)
+
+          # pkgdown builds no page from a file whose name starts with "_".
+          articles <- list.files(
+            "vignettes",
+            "\\.(Rmd|qmd)$",
+            all.files = TRUE,
+            recursive = TRUE,
+            full.names = TRUE,
+            ignore.case = TRUE
+          )
+          articles <- articles[!startsWith(basename(articles), "_")]
+          if (length(articles) == 0) {
+            cat("This package has no articles: no .Rmd or .qmd file in vignettes/.\n")
+          }
+
+          entries <- trimws(strsplit(Sys.getenv("WORD_LIMITS"), "\n", fixed = TRUE)[[1]])
+          entries <- entries[nzchar(entries)]
+          path <- trimws(sub(":[^:]*$", "", entries))
+          full_path <- normalizePath(path, mustWork = FALSE)
+          wrong <- rep(NA_character_, length(entries))
+          wrong[duplicated(full_path)] <- "names a file that has an entry already"
+          wrong[full_path %in% normalizePath(articles, mustWork = FALSE)] <-
+            "names an article, and the limits of an article are fixed"
+          wrong[!file.exists(path) | dir.exists(path)] <- "names no file"
+          wrong[!grepl("^.+:\\s*[0-9]+$", entries)] <-
+            "is not <path>: <words> with a whole number"
+          use <- is.na(wrong)
+
+          # The faults of one file. An error of the counter is a fault, so the
+          # other files are still checked.
+          check_file <- function(file, limit, cell_limit) {
+            n <- tryCatch(
+              org::words_per_file(file, max_cell_words = cell_limit),
+              error = conditionMessage
+            )
+            if (is.character(n)) {
+              cat(file, ": not counted\n", sep = "")
+              return(paste0(file, ": ", n))
+            }
+            cat(file, ": ", n, " words\n", sep = "")
+            cells <- attr(n, "long_cells")
+            return(c(
+              if (n > limit) {
+                paste0(file, ": ", n, " words, and the limit is ", limit)
+              },
+              if (nrow(cells) > 0) {
+                paste0(
+                  file, ": a table cell of ", cells$words,
+                  " words, and the limit is ", cell_limit,
+                  ". It starts with: ", cells$text
+                )
+              }
+            ))
+          }
+          faults <- c(
+            paste0("word-limits: \"", entries, "\" ", wrong)[!use],
+            unlist(lapply(articles, check_file, max_words, max_cell_words)),
+            unlist(lapply(which(use), function(i) {
+              limit <- as.numeric(sub("^.*:", "", entries[i]))
+              return(check_file(path[i], limit, Inf))
+            }))
+          )
+
+          # Print the faults, then stop with a short message, because stop()
+          # cuts a long one.
+          if (length(faults) > 0) {
+            cat("\nFaults:\n", paste0("  ", faults, "\n"), sep = "")
+            flush(stdout())
+            stop(
+              "Faults in the word check: ", length(faults), ", listed above. ",
+              "Split a long article, or shorten it. Shorten a long table cell.",
+              call. = FALSE
+            )
+          }
 
       # Runs even when the code-line limit failed, so one push reports both.
       # Otherwise you fix the length, push, and only then meet the lints.
